@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import time
 import unittest
@@ -15,7 +16,7 @@ from telethon import errors, types
 from tg_checkin.app import create_app, ios_bot
 from tg_checkin.config import Settings, proxy_settings
 from tg_checkin.models import BotInput
-from tg_checkin.service import Service, due
+from tg_checkin.service import Service, due, notification_bot_name
 from tg_checkin.store import Store
 from tg_checkin.telegram import LoginProblem, LoginRateLimit, Telegram, evaluate, run_commands
 
@@ -173,7 +174,7 @@ class APITests(unittest.TestCase):
                     self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
                     self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.6", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.7", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):
@@ -208,6 +209,20 @@ class APITests(unittest.TestCase):
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
+    def test_notification_bot_name_strips_bot_suffix(self):
+        cases = [
+            ("madowchat_bot", "madowchat"),
+            ("newzhajinhuabot", "newzhajinhua"),
+            ("OkEmby_BOT", "OkEmby"),
+            ("@SampleBot", "Sample"),
+            ("custom_helper", "custom_helper"),
+            ("bot", "bot"),
+            ("_bot", "_bot"),
+        ]
+        for username, expected in cases:
+            with self.subTest(username=username):
+                self.assertEqual(notification_bot_name(username), expected)
+
     async def test_successful_checkin_forwards_through_harvest(self):
         with tempfile.TemporaryDirectory() as directory:
             settings = Settings(
@@ -217,7 +232,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             store = Store(settings.data_dir / "jobs.sqlite3")
             try:
                 service = Service(settings, store, FakeTelegram(settings))
-                bot = store.save_bot(BotInput(username="checkin_bot"))
+                bot = store.save_bot(BotInput(username="madowchat_bot"))
                 job_id = store.enqueue(bot, "manual", service.day())
                 login_attempts = []
                 notification_attempts = []
@@ -228,7 +243,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
                         return httpx.Response(200, json={"data": {"access": f"test-access-{len(login_attempts)}"}})
                     self.assertEqual(request.url.path, "/api/option/test")
                     self.assertEqual(request.url.params["push_type"], "wechat_work_push")
-                    self.assertIn("@checkin_bot", request.url.params["title"])
+                    self.assertEqual(request.url.params["title"], "madowchat 签到成功")
                     notification_attempts.append(request.headers["authorization"])
                     if request.headers["authorization"] == "Bearer test-access-1":
                         return httpx.Response(401)
@@ -242,6 +257,34 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(notification_attempts, ["Bearer test-access-1", "Bearer test-access-2"])
                 record = store.get_job(job_id)
                 self.assertEqual(record["state"], "success")
+                self.assertEqual(record["result"]["notification_status"], "sent")
+            finally:
+                store.db.close()
+
+    async def test_successful_checkin_forwards_through_webhook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Settings(
+                "test-only-token", 1, "0" * 32, Path(directory), ZoneInfo("Asia/Shanghai"),
+                wecom_webhook="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test",
+            )
+            store = Store(settings.data_dir / "jobs.sqlite3")
+            try:
+                service = Service(settings, store, FakeTelegram(settings))
+                bot = store.save_bot(BotInput(username="newzhajinhuabot"))
+                job_id = store.enqueue(bot, "manual", service.day())
+                payloads = []
+
+                def webhook(request):
+                    payloads.append(json.loads(request.content))
+                    return httpx.Response(200, json={"errcode": 0, "errmsg": "ok"})
+
+                async_client = httpx.AsyncClient
+                with patch("tg_checkin.service.httpx.AsyncClient", side_effect=lambda **kwargs:
+                           async_client(transport=httpx.MockTransport(webhook), **kwargs)):
+                    await service.execute(store.pending_jobs(1)[0])
+                self.assertEqual(len(payloads), 1)
+                self.assertEqual(payloads[0]["text"]["content"], "newzhajinhua 签到成功\nok")
+                record = store.get_job(job_id)
                 self.assertEqual(record["result"]["notification_status"], "sent")
             finally:
                 store.db.close()

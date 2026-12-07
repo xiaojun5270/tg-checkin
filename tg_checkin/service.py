@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime
 
 import httpx
@@ -11,6 +12,13 @@ from .store import Store
 from .telegram import Telegram, TelegramUnavailable
 
 logger = logging.getLogger(__name__)
+BOT_USERNAME_SUFFIX = re.compile(r"_?bot$", re.IGNORECASE)
+
+
+def notification_bot_name(username: str) -> str:
+    cleaned = username.strip().lstrip("@")
+    short = BOT_USERNAME_SUFFIX.sub("", cleaned)
+    return short or cleaned
 
 
 def due(bot: dict, now: datetime) -> bool:
@@ -119,7 +127,7 @@ class Service:
             await self.notify_success(job, result)
 
     async def notify_success(self, job: dict, result: dict):
-        lines = [f"TG Bot 签到成功 @{job['username']}"]
+        lines = [f"{notification_bot_name(job['username'])} 签到成功"]
         lines += [reply["response"] for reply in result.get("replies", [])]
         status, detail = await self.send_wecom(lines[0], "\n".join(lines[1:]) or "签到任务已成功完成")
         result["notification"] = status

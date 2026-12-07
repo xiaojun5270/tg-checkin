@@ -21,7 +21,7 @@ from .store import Store
 from .telegram import LoginProblem, LoginRateLimit, Telegram, TelegramUnavailable
 
 
-APP_VERSION = "0.2.6"
+APP_VERSION = "0.2.7"
 PANEL_DIR = Path(__file__).with_name("panel")
 
 
