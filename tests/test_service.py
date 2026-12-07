@@ -16,7 +16,7 @@ from telethon import errors, types
 from tg_checkin.app import create_app, ios_bot
 from tg_checkin.config import Settings, proxy_settings
 from tg_checkin.models import BotInput
-from tg_checkin.service import Service, due, notification_bot_name
+from tg_checkin.service import Service, due, notification_bot_label
 from tg_checkin.store import Store
 from tg_checkin.telegram import LoginProblem, LoginRateLimit, Telegram, evaluate, run_commands
 
@@ -174,7 +174,7 @@ class APITests(unittest.TestCase):
                     self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
                     self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.7", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.8", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):
@@ -209,19 +209,17 @@ class APITests(unittest.TestCase):
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
-    def test_notification_bot_name_strips_bot_suffix(self):
+    def test_notification_bot_label_prefers_display_name(self):
         cases = [
-            ("madowchat_bot", "madowchat"),
-            ("newzhajinhuabot", "newzhajinhua"),
-            ("OkEmby_BOT", "OkEmby"),
-            ("@SampleBot", "Sample"),
-            ("custom_helper", "custom_helper"),
-            ("bot", "bot"),
-            ("_bot", "_bot"),
+            ({"username": "madowchat_bot", "config": json.dumps({"name": "madowbot"})}, "madowbot"),
+            ({"username": "zzmeb_bot", "config": json.dumps({"name": "  娘口三三  "})}, "娘口三三"),
+            ({"username": "madowchat_bot", "config": json.dumps({"name": ""})}, "madowchat_bot"),
+            ({"username": "madowchat_bot", "config": json.dumps({"name": "   "})}, "madowchat_bot"),
+            ({"username": "@fallback_bot", "config": "invalid-json"}, "fallback_bot"),
         ]
-        for username, expected in cases:
-            with self.subTest(username=username):
-                self.assertEqual(notification_bot_name(username), expected)
+        for job, expected in cases:
+            with self.subTest(job=job):
+                self.assertEqual(notification_bot_label(job), expected)
 
     async def test_successful_checkin_forwards_through_harvest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -232,7 +230,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             store = Store(settings.data_dir / "jobs.sqlite3")
             try:
                 service = Service(settings, store, FakeTelegram(settings))
-                bot = store.save_bot(BotInput(username="madowchat_bot"))
+                bot = store.save_bot(BotInput(name="madowchat", username="madowchat_bot"))
                 job_id = store.enqueue(bot, "manual", service.day())
                 login_attempts = []
                 notification_attempts = []
@@ -270,7 +268,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             store = Store(settings.data_dir / "jobs.sqlite3")
             try:
                 service = Service(settings, store, FakeTelegram(settings))
-                bot = store.save_bot(BotInput(username="newzhajinhuabot"))
+                bot = store.save_bot(BotInput(name="娘口三三", username="zzmeb_bot"))
                 job_id = store.enqueue(bot, "manual", service.day())
                 payloads = []
 
@@ -283,7 +281,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
                            async_client(transport=httpx.MockTransport(webhook), **kwargs)):
                     await service.execute(store.pending_jobs(1)[0])
                 self.assertEqual(len(payloads), 1)
-                self.assertEqual(payloads[0]["text"]["content"], "newzhajinhua 签到成功\nok")
+                self.assertEqual(payloads[0]["text"]["content"], "娘口三三 签到成功\nok")
                 record = store.get_job(job_id)
                 self.assertEqual(record["result"]["notification_status"], "sent")
             finally:
